@@ -86,6 +86,7 @@ func (h *CallbackHandler) Mount(r chi.Router) {
 	// a shared service key, NOT a browser session — so it lives outside any
 	// session-guarded group, like the other /api paths.
 	r.Post("/api/v1/internal/mint-session", h.ServeInternalMintSession)
+	r.Post("/api/v1/internal/rafiki-session", h.ServeRafikiSession)
 	r.Get("/auth/session", h.ServeSession)
 	r.Post("/auth/logout", h.ServeLogout)
 	r.Post("/auth/debug-login/issue", h.ServeDebugIssue)
