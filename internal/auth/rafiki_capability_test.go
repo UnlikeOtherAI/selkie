@@ -2,11 +2,32 @@
 package auth
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/unlikeotherai/selkie/internal/config"
+	"github.com/unlikeotherai/selkie/internal/ratelimit"
 )
+
+func TestRafikiSessionRouteRequiresDedicatedKeyAndHome(t *testing.T) {
+	const path = "/api/v1/internal/rafiki-session"
+	cfg := config.Config{InternalServiceKey: testServiceKey, RafikiHomeDeviceID: "home"}
+	post := func(key string) int {
+		h := NewCallbackHandler(nil, cfg, nil, nil, ratelimit.NewMemoryLimiter())
+		return sessionPost(t, h, path, key, `{"uoaSub":"member","homeDeviceId":"other-home"}`).Code
+	}
+	if status := post(testServiceKey); status != http.StatusServiceUnavailable {
+		t.Fatalf("unconfigured Rafiki broker returned %d", status)
+	}
+	cfg.RafikiServiceKey = "dedicated-service-key"
+	if status := post(testServiceKey); status != http.StatusUnauthorized {
+		t.Fatalf("ordinary broker key returned %d", status)
+	}
+	if status := post(cfg.RafikiServiceKey); status != http.StatusForbidden {
+		t.Fatalf("unconfigured home returned %d", status)
+	}
+}
 
 func TestRafikiDirectCapabilityDoesNotBecomeAnAccountSession(t *testing.T) {
 	now := time.Now()

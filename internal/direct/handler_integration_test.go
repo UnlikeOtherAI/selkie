@@ -98,15 +98,16 @@ func TestPostgresDirectOwnerGrantExpiryRenewalAndRevocation(t *testing.T) {
 		t.Fatal(checkedErr4)
 	}
 	secret := strings.Repeat("signed-session-secret-", 3)
-	cfg := config.Config{InternalSessionSecret: secret, WGServerPublicKey: base64.StdEncoding.EncodeToString(bytesOf(11)), WGServerEndpoint: "relay.selkie.live", WGServerPort: 51820, WGOverlayCIDR: "10.101.0.0/16", RafikiHomeDeviceID: home}
+	cfg := config.Config{InternalSessionSecret: secret, WGServerPublicKey: base64.StdEncoding.EncodeToString(bytesOf(11)), WGServerEndpoint: "relay.selkie.live", WGServerPort: 51820, WGOverlayCIDR: "10.101.0.0/16", RafikiHomeDeviceID: home, RafikiServiceKey: "rafiki-test-key"}
 	router := chi.NewRouter()
+	auth.NewCallbackHandler(db, cfg, nil, nil, ratelimit.NewMemoryLimiter()).Mount(router)
 	direct.New(db, cfg, nil, ratelimit.NewMemoryLimiter(), fixtureSessionValidator()).Mount(router)
 	allocator, allocErr := overlay.New(db.Pool, cfg.WGOverlayCIDR)
 	if allocErr != nil {
 		t.Fatal(allocErr)
 	}
 	hub := &hubSpy{}
-	mobileapi.New(db, nil, cfg, allocator, nil, hub, ratelimit.NewMemoryLimiter(), fixtureSessionValidator()).Mount(router)
+	mobileapi.New(db, nil, cfg, allocator, nil, hub, ratelimit.NewMemoryLimiter()).Mount(router)
 	server := httptest.NewServer(router)
 	defer server.Close()
 	ordinary := insertDevice(ctx, t, db, guest, "ordinary-phone", "ios", network+"5", "unused", 13)
@@ -136,7 +137,7 @@ func TestPostgresDirectOwnerGrantExpiryRenewalAndRevocation(t *testing.T) {
 			}
 		}
 	}
-	scopeToken := mintDirectToken(t, guest, home, secret, time.Now().Add(time.Minute))
+	scopeToken := requestRafikiSession(t, router, cfg, "direct-guest-"+suffix)
 	for _, path := range []string{"/api/v1/mobile/servers", "/api/v1/mobile/disconnect"} {
 		method := http.MethodGet
 		if strings.HasSuffix(path, "disconnect") {
@@ -352,6 +353,31 @@ func insertDevice(ctx context.Context, t *testing.T, db *store.DB, owner, name, 
 		t.Fatal(checkedErr16)
 	}
 	return id
+}
+
+func requestRafikiSession(t *testing.T, router http.Handler, cfg config.Config, subject string) string {
+	t.Helper()
+	expiry := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	body := fmt.Sprintf(`{"uoaSub":%q,"homeDeviceId":%q,"authorizationExpiresAt":%q}`, subject, cfg.RafikiHomeDeviceID, expiry)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/rafiki-session", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+cfg.RafikiServiceKey)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Rafiki session request returned %d", rec.Code)
+	}
+	var grant struct {
+		Token     string `json:"token"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &grant); err != nil {
+		t.Fatal(err)
+	}
+	if grant.Token == "" || grant.ExpiresAt != expiry {
+		t.Fatal("missing Rafiki grant or incorrect expiry")
+	}
+	return grant.Token
 }
 
 func mintDirectToken(t *testing.T, owner, home, secret string, expiry time.Time) string {
